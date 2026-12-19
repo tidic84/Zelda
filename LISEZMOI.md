@@ -77,6 +77,11 @@ mais le PC doit rester allumé.
 
 ## Bon à savoir
 
+- **Validation :** au premier appel, une notification « Autoriser Claude ? » arrive sur
+  le téléphone. « Autoriser 1 h » ouvre l'accès pour une heure, et une notification
+  « Claude a accès » permet de le couper avant. Sans appui dans les 30 secondes, l'outil
+  répond « en attente de validation ». `server_version` et `update_server` n'en ont pas besoin.
+
 - La première fois qu'un outil lit les SMS ou la position, Android peut afficher
   une demande d'autorisation sur le téléphone.
 - `play_spotify` demande à Spotify de jouer la recherche. Si Spotify ne démarre pas

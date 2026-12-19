@@ -14,6 +14,9 @@ Sécurité  : le secret dans l'adresse (ou « Authorization: Bearer <secret> »)
             (127.0.0.1) ; avec --host 0.0.0.0, seules les machines de ton
             réseau Tailscale (100.x.y.z) sont acceptées.
 
+Validation : au premier appel, une notification « Autoriser Claude ? » arrive sur
+            le téléphone ; un appui sur « Autoriser 1 h » ouvre l'accès pour une heure.
+
 Lancement : ./demarrer.sh (qui relance le serveur tout seul s'il s'arrête).
 """
 
@@ -32,7 +35,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 REPO = Path(__file__).resolve().parent
 CONFIG = Path.home() / ".config" / "telephone-mcp" / "config.json"
 PID_FILE = REPO / "serveur.pid"
@@ -121,6 +124,110 @@ def quitter_bientot(delai=1.5):
         time.sleep(delai)
         os._exit(0)
     threading.Thread(target=_stop, daemon=True).start()
+
+
+# --------------------------------------------------------------------------- validation sur le téléphone
+#
+# Tant que tu n'as pas appuyé sur « Autoriser » dans la notification, les outils
+# refusent de travailler (sauf server_version et update_server). Le bouton de la
+# notification écrit sa réponse dans un petit fichier que le serveur relit.
+
+SESSION_DUREE = 3600                       # durée d'une autorisation, en secondes
+ATTENTE_MAX = 30                           # temps laissé pour appuyer sur le bouton
+SANS_VALIDATION = {"server_version", "update_server"}
+REPONSE = CONFIG.parent / "reponse"        # écrit par les boutons de la notification
+SESSION = CONFIG.parent / "session.json"   # garde l'autorisation après un redémarrage
+NOTIF_ID = "telephone-mcp"
+
+
+class Validation:
+    def __init__(self):
+        self.verrou = threading.Lock()
+        self.jeton = None          # jeton de la notification en attente
+        self.demande_le = 0.0
+        self.refus_le = 0.0
+        self.minuteur = None
+        try:
+            self.jusqua = float(json.loads(SESSION.read_text())["jusqua"])
+        except (OSError, ValueError, KeyError):
+            self.jusqua = 0.0
+
+    def _notifier(self, *args):
+        lancer(["termux-notification", "--id", NOTIF_ID, *args])
+
+    def _bouton(self, texte):
+        """Commande lancée par un bouton : écrit « texte » dans le fichier de réponse."""
+        return f"echo {texte} > '{REPONSE}'"
+
+    def _ouvrir(self):
+        self.jusqua = time.time() + SESSION_DUREE
+        self.jeton = None
+        SESSION.write_text(json.dumps({"jusqua": self.jusqua}))
+        fin = dt.datetime.fromtimestamp(self.jusqua)
+        self._notifier("--title", "Claude a accès au téléphone",
+                       "--content", f"Jusqu'à {fin:%H:%M}", "--ongoing", "--alert-once",
+                       "--button1", "Couper l'accès", "--button1-action", self._bouton("couper"))
+        if self.minuteur:
+            self.minuteur.cancel()
+        self.minuteur = threading.Timer(SESSION_DUREE, self._fermer)
+        self.minuteur.daemon = True
+        self.minuteur.start()
+
+    def _fermer(self):
+        self.jusqua = 0.0
+        SESSION.unlink(missing_ok=True)
+        lancer(["termux-notification-remove", NOTIF_ID])
+
+    def _lire_reponse(self):
+        """Lit ce qu'un bouton a écrit : ok:<jeton>, non:<jeton> ou couper."""
+        try:
+            texte = REPONSE.read_text().strip()
+        except OSError:
+            return
+        REPONSE.unlink(missing_ok=True)
+        if texte == "couper":
+            self._fermer()
+        elif self.jeton and texte == f"ok:{self.jeton}":
+            self._ouvrir()
+        elif self.jeton and texte == f"non:{self.jeton}":
+            self.jeton = None
+            self.refus_le = time.time()
+            lancer(["termux-notification-remove", NOTIF_ID])
+
+    def _demander(self, outil):
+        self.jeton = secrets.token_hex(8)
+        self.demande_le = time.time()
+        self._notifier("--title", "Autoriser Claude ?",
+                       "--content", f"Claude veut utiliser ton téléphone ({outil}) pendant 1 heure.",
+                       "--priority", "high", "--vibrate", "200,100,200",
+                       "--button1", "Autoriser 1 h", "--button1-action", self._bouton(f"ok:{self.jeton}"),
+                       "--button2", "Refuser", "--button2-action", self._bouton(f"non:{self.jeton}"))
+
+    def verifier(self, outil):
+        """Laisse passer si l'accès est ouvert, sinon demande et attend le bouton."""
+        with self.verrou:
+            self._lire_reponse()
+            if self.jusqua and time.time() >= self.jusqua:
+                self._fermer()
+            if time.time() < self.jusqua:
+                return
+            if time.time() - self.refus_le < 60:
+                raise RuntimeError("Accès refusé sur le téléphone. Réessaie dans une minute.")
+            if not self.jeton or time.time() - self.demande_le > 120:
+                self._demander(outil)
+            fin = time.time() + ATTENTE_MAX
+            while time.time() < fin:
+                time.sleep(1)
+                self._lire_reponse()
+                if time.time() < self.jusqua:
+                    return
+                if not self.jeton:  # refusé pendant l'attente
+                    raise RuntimeError("Accès refusé sur le téléphone.")
+            raise RuntimeError("En attente de validation : appuie sur « Autoriser 1 h » dans la "
+                               "notification du téléphone, puis redemande.")
+
+
+VALIDATION = None
 
 
 # --------------------------------------------------------------------------- outils MCP
@@ -352,6 +459,8 @@ def traiter(msg):
             return {"jsonrpc": "2.0", "id": ident,
                     "error": {"code": -32602, "message": f"Outil inconnu : {nom}"}}
         try:
+            if nom not in SANS_VALIDATION:
+                VALIDATION.verifier(nom)
             texte, erreur = str(OUTILS[nom]["fn"](**args)), False
         except TypeError as e:
             texte, erreur = f"Arguments invalides : {e}", True
@@ -458,7 +567,7 @@ SECRET = ""
 
 
 def main():
-    global SECRET
+    global SECRET, VALIDATION
     ap = argparse.ArgumentParser(description="Serveur MCP pour ton téléphone Android.")
     ap.add_argument("--port", type=int, default=8766)
     ap.add_argument("--host", default="127.0.0.1",
@@ -473,6 +582,7 @@ def main():
         print(f"Chemin du connecteur (garde-le secret) : /{SECRET}/mcp")
         return
     PID_FILE.write_text(str(os.getpid()))
+    VALIDATION = Validation()
     threading.Thread(target=mise_a_jour_nocturne, daemon=True).start()
     serveur = ThreadingHTTPServer((args.host, args.port), Gestionnaire)
     print(f"telephone-mcp {VERSION} ({commit_actuel()}) écoute sur le port {args.port}", flush=True)
