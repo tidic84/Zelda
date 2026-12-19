@@ -1,0 +1,15 @@
+# Relais sur le PC Arch : 127.0.0.1:8767 -> téléphone:8766 (par Tailscale).
+# Tailscale Funnel ne sait viser que 127.0.0.1, d'où ce petit relais.
+# Remplace NOM-DU-TELEPHONE par son nom Tailscale (ex : redmi) ou son IP 100.x.y.z.
+# Installation : voir LISEZMOI.md, partie « Sur le PC Arch ».
+[Unit]
+Description=Relais vers le serveur MCP du téléphone
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/socat TCP-LISTEN:8767,bind=127.0.0.1,reuseaddr,fork TCP:NOM-DU-TELEPHONE:8766
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
