@@ -35,7 +35,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 REPO = Path(__file__).resolve().parent
 CONFIG = Path.home() / ".config" / "telephone-mcp" / "config.json"
 PID_FILE = REPO / "serveur.pid"
@@ -70,10 +70,10 @@ APPS_CONNUES = {
 
 # --------------------------------------------------------------------------- outils système
 
-def lancer(cmd, timeout=20, avec_erreurs=True):
+def lancer(cmd, timeout=20, avec_erreurs=True, entree=None):
     """Lance une commande (liste d'arguments, jamais de shell) et rend (code, sortie)."""
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, input=entree)
     except FileNotFoundError:
         return 127, f"Commande introuvable : {cmd[0]} (Termux:API est-il installé ?)"
     except subprocess.TimeoutExpired:
@@ -235,7 +235,7 @@ VALIDATION = None
 OUTILS = {}
 
 
-def outil(description, proprietes=None, requis=(), lecture=True):
+def outil(description, proprietes=None, requis=(), lecture=True, externe=False):
     def deco(fn):
         OUTILS[fn.__name__] = {
             "fn": fn,
@@ -244,7 +244,8 @@ def outil(description, proprietes=None, requis=(), lecture=True):
                 "description": description,
                 "inputSchema": {"type": "object", "properties": proprietes or {},
                                 "required": list(requis)},
-                "annotations": {"readOnlyHint": lecture, "openWorldHint": False},
+                "annotations": {"readOnlyHint": lecture, "openWorldHint": externe,
+                                "destructiveHint": externe},
             },
         }
         return fn
@@ -276,6 +277,24 @@ def read_sms(limit=10, box="inbox", number=None):
         qui = m.get("sender") or m.get("number") or "?"
         lignes.append(f"[{m.get('received', '?')}] {qui} ({m.get('type', '')}) : {m.get('body', '')}")
     return "\n".join(lignes)
+
+
+@outil("Envoie un SMS depuis le téléphone, en ton nom. Avant d'appeler cet outil, montre "
+       "le message exact et le numéro à l'utilisateur, et attends son accord explicite.",
+       {"number": {"type": "string", "description": "Numéro du destinataire (ex : +33612345678)"},
+        "text": {"type": "string", "description": "Texte du SMS, envoyé tel quel"}},
+       requis=["number", "text"], lecture=False, externe=True)
+def send_sms(number, text):
+    numero = number.replace(" ", "").replace(".", "")
+    if not numero or not all(c.isdigit() or c == "+" for c in numero) or "," in number:
+        raise RuntimeError("Numéro invalide : un seul numéro, chiffres et + seulement.")
+    if not text.strip():
+        raise RuntimeError("Le SMS est vide.")
+    # Le texte passe par l'entrée standard, pour être envoyé tel quel.
+    code, out = lancer(["termux-sms-send", "-n", numero], timeout=30, entree=text)
+    if code != 0:
+        raise RuntimeError(out or "termux-sms-send a échoué.")
+    return f"SMS envoyé à {numero} ({len(text)} caractères)."
 
 
 @outil("Liste les applis installées (noms de paquet), pour ensuite en ouvrir une.",
@@ -445,7 +464,9 @@ def traiter(msg):
             "protocolVersion": demande if demande in PROTOCOLES else PROTOCOLES[1],
             "capabilities": {"tools": {"listChanged": False}},
             "serverInfo": {"name": "telephone-mcp", "version": VERSION},
-            "instructions": ("Outils pour le téléphone Android de l'utilisateur : SMS, applis, "
+            "instructions": ("Outils pour le téléphone Android de l'utilisateur : lire et envoyer "
+                             "des SMS (montre toujours le brouillon et attends son accord avant "
+                             "send_sms), applis, "
                              "Spotify, Google Maps, position, notifications, volume, batterie. "
                              "update_server met le serveur à jour et le redémarre."),
         })

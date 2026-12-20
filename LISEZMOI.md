@@ -1,7 +1,7 @@
 # telephone-mcp
 
 Un serveur MCP qui tourne dans Termux sur ton téléphone, pour que Claude puisse :
-lire tes SMS, ouvrir une appli, lancer de la musique dans Spotify, chercher un lieu
+lire et envoyer des SMS, ouvrir une appli, lancer de la musique dans Spotify, chercher un lieu
 ou un itinéraire dans Google Maps, donner ta position, lire tes notifications,
 régler le volume et voir la batterie.
 
@@ -88,4 +88,5 @@ mais le PC doit rester allumé.
   la lecture tout seul, la recherche reste ouverte à l'écran.
 - Pour changer le secret : `python serveur.py --new-secret --show-url`, puis
   `sh arreter.sh && sh demarrer.sh`, et mets à jour l'adresse du connecteur.
-- Le serveur n'envoie ni SMS ni appel : il lit, ouvre et règle, c'est tout.
+- `send_sms` envoie un SMS en ton nom, derrière la validation par bouton. Claude doit te
+  montrer le message et le numéro, et attendre ton accord, avant de l'appeler. Il ne passe aucun appel.
